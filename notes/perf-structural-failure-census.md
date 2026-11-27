@@ -174,3 +174,61 @@ Next inspect why component-prop alias inputs produce distinct mapped instances d
 cache/materialization improvement preserves resolution order, diagnostics, caches and TS2589/TS2859 boundaries.
 Raw scripts, hashes, on/off counters, oracle output, timing reports and discarded dump patches:
 `target/resolution-audit/render-option/`.
+
+## Hardware cache follow-up (2026-11-27)
+
+After the user accepted the Xcode license, Instruments CPU Counters worked through
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. The prior Hyperfine captures did not measure cache misses;
+whole-process IPC alone was not sufficient to decide this question. Xcode's `RecountDT.framework` analysis definitions
+provide guided `processing`, `delivery` and `metrics/l1d_metrics` modes, selected through `--recording-options` JSON.
+
+Captured the unchanged, uninstrumented name-reuse release binary (9a80cddb), SHA256
+`9ee70dd003a351dd255eac1949a6f8336a3ce52b11dc80b1aca942bb4d27be2d`, with the previously controlled full-symbol/fat-LTO
+build. Same pinned MUI input, fast mode, single checker, `RAYON_NUM_THREADS=1`, and one native warmup before each trace.
+Three sequential full-workload captures per mode; one small-repro sanity capture each for processing and delivery.
+Modes were recorded separately, not simultaneously. Native and captured diagnostics/exits match. Separate full and
+small-repro captures with extended diagnostics also match all five semantic counters against native preflights.
+Full-workload counters remain Files 16,766 / Identifiers 783,844 / Symbols 2,455,374 / Types 793,130 /
+Instantiations 2,661,874. No compiler, benchmark harness, catalog or workload input changes.
+
+Metrics are exported from `MetricTable`, joined by thread to the nearest Time Profiler sample at each counter
+interval's endpoint, with a 100 us maximum difference. Scope classification uses existing symbol names:
+`get_diagnostics`, `get_variances_worker`, `resolve_mapped_type_members`. This is approximate statistical attribution,
+not exact instrumentation of function entry/exit. All scopes are inclusive and overlap. Full-workload variance/mapped
+scopes contain all matching calls, not only the measured renderOption pair. Unmatched intervals remain in whole-process
+results but not in the classified scopes. The small repro provides a narrower cross-check, not a repeated benchmark.
+External profiling can perturb scheduling and caches; repeatability does not remove that observer effect.
+
+| Scope | Critical L1D miss, no execution | Critical L1D miss while executing | L1I delivery latency | L1D load misses / speculative load uops |
+| --- | ---: | ---: | ---: | ---: |
+| Whole process | 10.18% | 12.79% | 4.66% | 4.25% |
+| Checker | 9.27% | 12.53% | 2.91% | 4.18% |
+| Variance | 7.01% | 14.34% | 0.66% | 5.18% |
+| Mapped members | 7.14% | 14.83% | 0.87% | 4.91% |
+
+These are medians of time-weighted per-interval metric means (or ratios of summed speculative counts). Critical-miss
+metrics are fractions in Apple's instruction-processing view: the instruction window contains work, its oldest tracked
+load/store misses L1D, and either no uop executes or at least one does. The overlap column is **not additional fully
+stalled time**. L1I latency measures lost sustainable instruction bandwidth in the delivery view, **not a fraction of
+runtime**. Do not add columns or interpret them as achievable speedup. Speculative load-uop ratios are not retired-
+instruction MPKI, nor an exact count of architectural cache accesses. Cycle-weighted alternatives are retained in raw
+analysis; checker/variance/mapped fractions differ only slightly, while startup-heavy whole-process figures differ more.
+
+Repeated checker idle-critical-L1D means span 9.05..9.31%; mapped spans 7.05..7.50%. Checker L1I delivery latency spans
+2.76..3.01%; mapped spans 0.71..0.88%. The smaller repro's mapped scope has 3.54% critical-L1D/no-execution,
+10.81% overlapping execution, and 0.56% L1I delivery latency. Its checker scope is 5.20 / 10.86 / 2.22% respectively.
+
+Cache misses are real, but these captures do not support most of the mapped-type cost being L1 eviction stalls.
+Instruction-processing `executing` is about 73% for mapped work in the full workload and 82% in the smaller repro;
+this means at least one uop executes, not that the code is efficient or all of that work is semantically necessary.
+Instruction-delivery bandwidth loss is about 16% in checker/mapped scopes, much larger than their measured L1I latency;
+its exact cause is not isolated. No L2/DRAM latency breakdown, cache-line reuse/eviction classification, exact miss-site
+attribution or candidate layout optimization is claimed. Locality could still yield worthwhile improvements.
+
+The first minimal trace caused the scratch driver to stop on xctrace exit 54 (the compiler intentionally exits 2).
+That trace is retained but excluded from the final analysis; the corrected driver verifies the trace's target status
+and diagnostics before accepting 54. Parser normalization handles Swift-derived tables whose XML schema is omitted.
+A bounded read-only methodology audit timed out without findings or approval. Compiler sources are unchanged; no new
+compiler correctness suite was necessary or run for these external captures. Source lint and diff checks pass.
+Raw trace bundles, options JSON, exporter/parser/capture scripts, metric definitions, native/captured output,
+metadata and summary: `target/resolution-audit/cache-locality/`.
