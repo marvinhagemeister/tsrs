@@ -1073,7 +1073,7 @@ impl Relater {
                 fail_cached += cached as u64;
             }
             if related != Ternary::FALSE {
-                if census_on && i > 0 {
+                if census_on && i > 0 && crate::workcensus::census_index_probes() {
                     // Would an index on one of the source's unit-typed properties have excluded every constituent tried
                     // before this one? (census only; the lookups below may resolve members early)
                     let mut indexable = false;
@@ -3247,6 +3247,71 @@ impl Relater {
         optionals_only: bool,
         intersection_state: IntersectionState,
     ) -> Ternary {
+        if c.census_on() {
+            let span = c
+                .census_begin(crate::workcensus::Cat::Properties, || crate::workcensus::CKey::None);
+            c.census.as_mut().unwrap().failure_stack.push(crate::workcensus::FailureFrame {
+                phase: 0,
+                reason: 1,
+                ..Default::default()
+            });
+            let before_instantiations = c.total_instantiation_count;
+            let before_types = c.type_count;
+            let r = self.properties_related_to_body(
+                c,
+                source,
+                target,
+                report_errors,
+                excluded_properties,
+                optionals_only,
+                intersection_state,
+            );
+            let instantiations = c.total_instantiation_count.wrapping_sub(before_instantiations);
+            let types = c.type_count.wrapping_sub(before_types);
+            let timing = c.census_end(span).unwrap();
+            let shape = u8::from(source.flags().intersects(TypeFlags::Union))
+                | (u8::from(target.flags().intersects(TypeFlags::Union)) << 1)
+                | (u8::from(source.flags().intersects(TypeFlags::Intersection)) << 2)
+                | (u8::from(target.flags().intersects(TypeFlags::Intersection)) << 3);
+            c.census_failure_end(
+                timing,
+                r == Ternary::FALSE,
+                report_errors,
+                shape,
+                instantiations,
+                types,
+            );
+            c.census.as_mut().unwrap().record(
+                crate::workcensus::Cat::Properties,
+                crate::workcensus::CKey::None,
+                timing,
+                (r == Ternary::FALSE) as u64,
+                0,
+                0,
+            );
+            return r;
+        }
+        self.properties_related_to_body(
+            c,
+            source,
+            target,
+            report_errors,
+            excluded_properties,
+            optionals_only,
+            intersection_state,
+        )
+    }
+
+    fn properties_related_to_body(
+        &self,
+        c: &mut Checker,
+        source: P<Type>,
+        target: P<Type>,
+        report_errors: bool,
+        excluded_properties: &Set<String>,
+        optionals_only: bool,
+        intersection_state: IntersectionState,
+    ) -> Ternary {
         if self.rel() == c.identity_relation {
             return self.properties_identical_to(c, source, target, excluded_properties);
         }
@@ -3257,6 +3322,7 @@ impl Relater {
                     && (c.is_readonly_array_type(source)
                         || is_tuple_type(source) && source.target_tuple_type().readonly.get())
                 {
+                    c.census_property_reason(11);
                     return Ternary::FALSE;
                 }
                 let source_arity = checker::Checker::get_type_reference_arity(source);
@@ -3287,6 +3353,7 @@ impl Relater {
                             &[&source_arity, &target_min_length],
                         );
                     }
+                    c.census_property_reason(11);
                     return Ternary::FALSE;
                 }
                 if !target_has_variable_element && target_arity < source_min_length {
@@ -3297,6 +3364,7 @@ impl Relater {
                             &[&source_min_length, &target_arity],
                         );
                     }
+                    c.census_property_reason(11);
                     return Ternary::FALSE;
                 }
                 if !target_has_variable_element && (source_rest || target_arity < source_arity) {
@@ -3311,6 +3379,7 @@ impl Relater {
                             self.report_error(c, &diagnostics::TARGET_ALLOWS_ONLY_0_ELEMENT_S_BUT_SOURCE_MAY_HAVE_MORE, &[&target_arity]);
                         }
                     }
+                    c.census_property_reason(11);
                     return Ternary::FALSE;
                 }
                 let source_type_arguments = c.get_type_arguments(source);
@@ -3339,6 +3408,7 @@ impl Relater {
                             if report_errors {
                                 self.report_error(c, &diagnostics::TARGET_ALLOWS_ONLY_0_ELEMENT_S_BUT_SOURCE_MAY_HAVE_MORE, &[&target_arity]);
                             }
+                            c.census_property_reason(11);
                             return Ternary::FALSE;
                         }
                         source_position
@@ -3351,6 +3421,7 @@ impl Relater {
                         if report_errors {
                             self.report_error(c, &diagnostics::SOURCE_PROVIDES_NO_MATCH_FOR_VARIADIC_ELEMENT_AT_POSITION_0_IN_TARGET, &[&target_position]);
                         }
+                        c.census_property_reason(11);
                         return Ternary::FALSE;
                     }
                     if source_flags.intersects(ElementFlags::Variadic)
@@ -3359,6 +3430,7 @@ impl Relater {
                         if report_errors {
                             self.report_error(c, &diagnostics::VARIADIC_ELEMENT_AT_POSITION_0_IN_SOURCE_DOES_NOT_MATCH_ELEMENT_AT_POSITION_1_IN_TARGET, &[&source_position, &target_position]);
                         }
+                        c.census_property_reason(11);
                         return Ternary::FALSE;
                     }
                     if target_flags.intersects(ElementFlags::Required)
@@ -3367,6 +3439,7 @@ impl Relater {
                         if report_errors {
                             self.report_error(c, &diagnostics::SOURCE_PROVIDES_NO_MATCH_FOR_REQUIRED_ELEMENT_AT_POSITION_0_IN_TARGET, &[&target_position]);
                         }
+                        c.census_property_reason(11);
                         return Ternary::FALSE;
                     }
                     // We can only exclude discriminant properties if we have not yet encountered a variable-length element.
@@ -3418,6 +3491,7 @@ impl Relater {
                                 self.report_error(c, &diagnostics::TYPE_AT_POSITION_0_IN_SOURCE_IS_NOT_COMPATIBLE_WITH_TYPE_AT_POSITION_1_IN_TARGET, &[&source_position, &target_position]);
                             }
                         }
+                        c.census_property_reason(11);
                         return Ternary::FALSE;
                     }
                     result &= related;
@@ -3425,6 +3499,7 @@ impl Relater {
                 return result;
             }
             if target.target_tuple_type().combined_flags.get().intersects(ElementFlags::Variable) {
+                c.census_property_reason(11);
                 return Ternary::FALSE;
             }
         }
@@ -3477,6 +3552,7 @@ impl Relater {
     ) -> Ternary {
         let mut result = Ternary::TRUE;
         if let Some(unmatched_property) = unmatched_property {
+            c.census_property_reason(2);
             if report_errors && c.should_report_unmatched_property_error(source, target) {
                 self.report_unmatched_property(
                     c,
@@ -3496,6 +3572,7 @@ impl Relater {
                 .into_iter()
                 .find_map(|source_prop| {
                     if c.get_property_of_object_type(target, source_prop.name()).is_none() {
+                        c.census_property_reason(3);
                         if report_errors {
                             let source_prop_string = c.symbol_to_string(source_prop);
                             let target_string = c.type_to_string_exported(target);
@@ -3543,6 +3620,7 @@ impl Relater {
                 if let Some(source_prop) = source_prop
                     && source_prop != target_prop
                 {
+                    c.census_property_comparison();
                     let skip_optional = self.rel() == c.comparable_relation;
                     let related = self.property_related_to(
                         c,
@@ -3618,6 +3696,7 @@ impl Relater {
                         );
                     }
                 }
+                c.census_property_reason(4);
                 return Ternary::FALSE;
             }
         } else if target_prop_flags.intersects(ModifierFlags::Protected) {
@@ -3630,6 +3709,7 @@ impl Relater {
                     let target_type_string = c.type_to_string_exported(target_type);
                     self.report_error(c, &diagnostics::PROPERTY_0_IS_PROTECTED_BUT_TYPE_1_IS_NOT_A_CLASS_DERIVED_FROM_2, &[&target_prop_string, &source_type_string, &target_type_string]);
                 }
+                c.census_property_reason(4);
                 return Ternary::FALSE;
             }
         } else if source_prop_flags.intersects(ModifierFlags::Protected) {
@@ -3643,6 +3723,7 @@ impl Relater {
                     &[&target_prop_string, &source_string, &target_string],
                 );
             }
+            c.census_property_reason(4);
             return Ternary::FALSE;
         }
         // Ensure {readonly a: whatever} is not a subtype of {a: whatever},
@@ -3655,6 +3736,7 @@ impl Relater {
             && c.is_readonly_symbol(source_prop)
             && !c.is_readonly_symbol(target_prop)
         {
+            c.census_property_reason(5);
             return Ternary::FALSE;
         }
         // If the target comes from a partial union prop, allow `undefined` in the target type
@@ -3700,6 +3782,7 @@ impl Relater {
                     &[&target_prop_string, &source_string, &target_string],
                 );
             }
+            c.census_property_reason(6);
             return Ternary::FALSE;
         }
         related
@@ -3729,7 +3812,7 @@ impl Relater {
             return Ternary::TRUE;
         }
         let effective_source = get_type_of_source_property(c, source_prop);
-        self.is_related_to_ex(
+        let related = self.is_related_to_ex(
             c,
             effective_source,
             effective_target,
@@ -3737,7 +3820,21 @@ impl Relater {
             report_errors,
             None, /*headMessage*/
             intersection_state,
-        )
+        );
+        if related == Ternary::FALSE && c.census_on() {
+            let flags = effective_source.flags() | effective_target.flags();
+            let reason = if flags.intersects(TypeFlags::Union) {
+                8
+            } else if flags.intersects(TypeFlags::Intersection) {
+                9
+            } else if flags.intersects(TypeFlags::StructuredOrInstantiable) {
+                10
+            } else {
+                7
+            };
+            c.census_property_reason(reason);
+        }
+        related
     }
 
     // relater.go:4377
@@ -3913,6 +4010,61 @@ impl Relater {
 
     // relater.go:4473
     fn signatures_related_to(
+        &self,
+        c: &mut Checker,
+        source: P<Type>,
+        target: P<Type>,
+        kind: SignatureKind,
+        report_errors: bool,
+        intersection_state: IntersectionState,
+    ) -> Ternary {
+        if c.census_on() {
+            let span = c
+                .census_begin(crate::workcensus::Cat::Signatures, || crate::workcensus::CKey::None);
+            c.census.as_mut().unwrap().failure_stack.push(crate::workcensus::FailureFrame {
+                phase: 1,
+                reason: 12,
+                ..Default::default()
+            });
+            let before_instantiations = c.total_instantiation_count;
+            let before_types = c.type_count;
+            let r = self.signatures_related_to_body(
+                c,
+                source,
+                target,
+                kind,
+                report_errors,
+                intersection_state,
+            );
+            let instantiations = c.total_instantiation_count.wrapping_sub(before_instantiations);
+            let types = c.type_count.wrapping_sub(before_types);
+            let timing = c.census_end(span).unwrap();
+            let shape = u8::from(source.flags().intersects(TypeFlags::Union))
+                | (u8::from(target.flags().intersects(TypeFlags::Union)) << 1)
+                | (u8::from(source.flags().intersects(TypeFlags::Intersection)) << 2)
+                | (u8::from(target.flags().intersects(TypeFlags::Intersection)) << 3);
+            c.census_failure_end(
+                timing,
+                r == Ternary::FALSE,
+                report_errors,
+                shape,
+                instantiations,
+                types,
+            );
+            c.census.as_mut().unwrap().record(
+                crate::workcensus::Cat::Signatures,
+                crate::workcensus::CKey::None,
+                timing,
+                (r == Ternary::FALSE) as u64,
+                0,
+                0,
+            );
+            return r;
+        }
+        self.signatures_related_to_body(c, source, target, kind, report_errors, intersection_state)
+    }
+
+    fn signatures_related_to_body(
         &self,
         c: &mut Checker,
         source: P<Type>,
@@ -4174,6 +4326,69 @@ impl Relater {
 
     // relater.go:4610
     fn index_signatures_related_to(
+        &self,
+        c: &mut Checker,
+        source: P<Type>,
+        target: P<Type>,
+        source_is_primitive: bool,
+        report_errors: bool,
+        intersection_state: IntersectionState,
+    ) -> Ternary {
+        if c.census_on() {
+            let span = c.census_begin(crate::workcensus::Cat::IndexSignatures, || {
+                crate::workcensus::CKey::None
+            });
+            c.census.as_mut().unwrap().failure_stack.push(crate::workcensus::FailureFrame {
+                phase: 2,
+                reason: 13,
+                ..Default::default()
+            });
+            let before_instantiations = c.total_instantiation_count;
+            let before_types = c.type_count;
+            let r = self.index_signatures_related_to_body(
+                c,
+                source,
+                target,
+                source_is_primitive,
+                report_errors,
+                intersection_state,
+            );
+            let instantiations = c.total_instantiation_count.wrapping_sub(before_instantiations);
+            let types = c.type_count.wrapping_sub(before_types);
+            let timing = c.census_end(span).unwrap();
+            let shape = u8::from(source.flags().intersects(TypeFlags::Union))
+                | (u8::from(target.flags().intersects(TypeFlags::Union)) << 1)
+                | (u8::from(source.flags().intersects(TypeFlags::Intersection)) << 2)
+                | (u8::from(target.flags().intersects(TypeFlags::Intersection)) << 3);
+            c.census_failure_end(
+                timing,
+                r == Ternary::FALSE,
+                report_errors,
+                shape,
+                instantiations,
+                types,
+            );
+            c.census.as_mut().unwrap().record(
+                crate::workcensus::Cat::IndexSignatures,
+                crate::workcensus::CKey::None,
+                timing,
+                (r == Ternary::FALSE) as u64,
+                0,
+                0,
+            );
+            return r;
+        }
+        self.index_signatures_related_to_body(
+            c,
+            source,
+            target,
+            source_is_primitive,
+            report_errors,
+            intersection_state,
+        )
+    }
+
+    fn index_signatures_related_to_body(
         &self,
         c: &mut Checker,
         source: P<Type>,

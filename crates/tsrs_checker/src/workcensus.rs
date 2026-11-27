@@ -65,9 +65,18 @@ pub enum Cat {
     ExportAssign,
     VarInit,
     RelUnion,
+    Properties,
+    Signatures,
+    IndexSignatures,
 }
 
-const CAT_COUNT: usize = 17;
+const CAT_COUNT: usize = 20;
+
+// Hypothetical index probes resolve members; opt in separately from observational counters.
+pub(crate) fn census_index_probes() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("TSRS_WORK_CENSUS_INDEX_PROBES").as_deref() == Ok("1"))
+}
 
 impl Cat {
     fn name(self) -> &'static str {
@@ -89,6 +98,9 @@ impl Cat {
             Cat::ExportAssign => "export assignment type (checkExpressionCached)",
             Cat::VarInit => "variable initializer type (checkDeclarationInitializer)",
             Cat::RelUnion => "typeRelatedToSomeType (relation to a union target)",
+            Cat::Properties => "propertiesRelatedTo",
+            Cat::Signatures => "signaturesRelatedTo",
+            Cat::IndexSignatures => "indexSignaturesRelatedTo",
         }
     }
 }
@@ -144,6 +156,25 @@ struct Frame {
     overhead_ns: u64,
 }
 
+// Diagnostic-only counters: never query or resolve a type to obtain a classification.
+#[derive(Default)]
+pub(crate) struct FailureFrame {
+    pub(crate) phase: u8,
+    pub(crate) reason: u8,
+    pub(crate) comparisons: u32,
+    pub(crate) probes: u32,
+}
+
+// phase, reporting diagnostics, reason, comparison-count bucket, union/intersection flags.
+type FailureKey = (u8, bool, u8, u32, u8);
+
+#[derive(Default)]
+struct FailureStat {
+    time: Stat,
+    probes: u64,
+    types: u64,
+}
+
 pub struct Census {
     epoch: Instant,
     pair_ns: f64,
@@ -179,6 +210,8 @@ pub struct Census {
     /// The callee of the innermost resolveCall (for checkExpressionWithContextualType).
     pub(crate) call_stack: Vec<Option<P<Node>>>,
     pub(crate) file_wall_ns: u64,
+    pub(crate) failure_stack: Vec<FailureFrame>,
+    failures: FxHashMap<FailureKey, FailureStat>,
 }
 
 pub(crate) fn bucket(n: usize) -> u32 {
@@ -216,6 +249,8 @@ impl Census {
             rel_union: FxHashMap::default(),
             rel_union_late: FxHashMap::default(),
             file_wall_ns: 0,
+            failure_stack: Vec::new(),
+            failures: FxHashMap::default(),
         });
         // Calibrate what a nested span costs its parent beyond the measured bookkeeping (the clock reads at its
         // edges): run empty spans with a record each inside an outer span.
@@ -480,6 +515,7 @@ impl CKey {
 #[derive(Default)]
 struct Global {
     total_wall_ns: u64,
+    failures: FxHashMap<FailureKey, FailureStat>,
     frames: u64,
     pair_ns: f64,
     stats: FxHashMap<(Cat, String), Stat>,
@@ -538,6 +574,69 @@ impl Checker {
             (Some(span), Some(c)) => Some(c.end(span)),
             _ => None,
         }
+    }
+
+    #[inline]
+    pub(crate) fn census_property_reason(&mut self, reason: u8) {
+        if let Some(c) = self.census_mut()
+            && let Some(f) = c.failure_stack.last_mut()
+            && f.phase == 0
+        {
+            f.reason = reason;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn census_property_probe(&mut self) {
+        if let Some(c) = self.census_mut()
+            && let Some(f) = c.failure_stack.last_mut()
+            && f.phase == 0
+        {
+            f.probes += 1;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn census_property_comparison(&mut self) {
+        if let Some(c) = self.census_mut()
+            && let Some(f) = c.failure_stack.last_mut()
+            && f.phase == 0
+        {
+            f.comparisons += 1;
+        }
+    }
+
+    pub(crate) fn census_failure_end(
+        &mut self,
+        timing: Timing,
+        failed: bool,
+        report_errors: bool,
+        shape: u8,
+        instantiations: u32,
+        types: u32,
+    ) {
+        let c = self.census_mut().unwrap();
+        let f = c.failure_stack.pop().unwrap();
+        let reason = if failed { f.reason } else { 0 };
+        let position = match f.comparisons {
+            0 => 0,
+            1 => 1,
+            2..=8 => 2,
+            9..=32 => 3,
+            _ => 4,
+        };
+        let key = (f.phase, report_errors, reason, position, shape);
+        let e = c.failures.entry(key).or_default();
+        e.time.count += 1;
+        e.time.outer += u64::from(timing.outer);
+        e.time.key_incl_ns += if timing.outer { timing.incl_ns } else { 0 };
+        e.time.incl_ns += timing.incl_ns;
+        e.time.self_ns += timing.self_ns;
+        e.time.a += f.comparisons as u64;
+        e.time.b += failed as u64;
+        e.time.c += instantiations as u64;
+        e.probes += f.probes as u64;
+        e.types += types as u64;
     }
 
     /// Moves this checker's census into the process-wide report (called once per checker at the end).
@@ -608,6 +707,14 @@ impl Checker {
         let ru: Vec<((u8, u8, u8), Stat)> = c.rel_union.iter().map(|(k, v)| (*k, *v)).collect();
         for (k, s) in ru {
             add_stat(g.rel_union.entry(k).or_default(), &s);
+        }
+        let mut failures: Vec<_> = c.failures.into_iter().collect();
+        failures.sort_by_key(|(key, _)| *key);
+        for (key, s) in failures {
+            let e = g.failures.entry(key).or_default();
+            add_stat(&mut e.time, &s.time);
+            e.probes += s.probes;
+            e.types += s.types;
         }
         g.flow_sampled_steps += c.flow_sampled_steps;
         g.flow_sampled_repeats += c.flow_sampled_repeats;
@@ -903,6 +1010,58 @@ fn census_report() {
             s.b,
             ms(s.incl_ns),
             pct(s.incl_ns)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n## Structural phase outcomes\nInclusive times/counters overlap nested phases; self time excludes existing census spans. Position buckets count attempted property comparisons (zero is distinct from one). Probes count required-name lookups from the recording unmatched scan. Type classification reads already-resolved effective types only. shape bits: source union=1, target union=2, source intersection=4, target intersection=8. Instrumentation timing is not benchmark timing.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| phase | errors | reason | comparisons bucket | shape | calls | failed | incl ms | self ms | comparisons | required probes | instantiations | new types | outer calls | outer incl ms |\n| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    );
+    let _ = writeln!(
+        out,
+        "Hypothetical discriminant index probes: {}. Late-success indexability is only collected when enabled.\\n",
+        census_index_probes()
+    );
+    let reasons = [
+        "success",
+        "other",
+        "missing required",
+        "extra property",
+        "private/protected",
+        "readonly",
+        "optional/required",
+        "simple property type",
+        "union property type",
+        "intersection property type",
+        "structured property type",
+        "tuple",
+        "signature",
+        "index signature",
+    ];
+    let mut failures: Vec<_> = g.failures.iter().collect();
+    failures.sort_by_key(|(key, s)| (std::cmp::Reverse(s.time.incl_ns), **key));
+    for (&(phase, errors, reason, b, shape), s) in failures {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {:.3} | {:.3} | {} | {} | {} | {} | {} | {:.3} |",
+            ["properties", "signatures", "index signatures"][phase as usize],
+            errors,
+            reasons[reason as usize],
+            ["0", "1", "2..8", "9..32", ">32"][b as usize],
+            shape,
+            s.time.count,
+            s.time.b,
+            ms(s.time.incl_ns),
+            ms(s.time.self_ns),
+            s.time.a,
+            s.probes,
+            s.time.c,
+            s.types,
+            s.time.outer,
+            ms(s.time.key_incl_ns)
         );
     }
     std::fs::write(path, out).expect("TSRS_WORK_CENSUS");

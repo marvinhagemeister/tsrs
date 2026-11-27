@@ -2140,6 +2140,7 @@ impl Checker {
         found: Option<&mut Vec<Option<Option<P<Symbol>>>>>,
     ) -> Option<P<Symbol>> {
         let mut props_out = props_out;
+        let recording = found.is_some();
         let lazy_properties =
             if self.lazy_unmatched { self.get_lazy_properties_in_order(target) } else { None };
         let lazy = lazy_properties.is_some();
@@ -2159,6 +2160,9 @@ impl Checker {
                     && !target_prop.check_flags().intersects(CheckFlags::Partial))
                 && !is_static_private_identifier_property(target_prop)
             {
+                if recording {
+                    self.census_property_probe();
+                }
                 let source_prop = if (lazy || self.lazy_has_prop) && !match_discriminant_properties
                 {
                     // notes/mem-lazy.md L9/L10: only whether the source has the property matters below.

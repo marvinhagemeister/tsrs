@@ -299,6 +299,15 @@ the type. Use one checker: with several, each checker's spans are merged and wal
 about 18% instructions; its span cost is calibrated and subtracted, but patterns made of many short spans (unions,
 relations, indexed access) still read a little high.
 
+Structural phase outcomes split property, signature and index-signature calls by success/failure. Property failures
+record missing/extra names, visibility, optionality and already-resolved effective property-type flags, plus attempted
+non-identity property comparisons, recording unmatched-scan probes and type/instantiation deltas. Identity-property
+comparisons remain in `other` and do not increment that comparison counter. Inclusive counters overlap nested calls;
+`outer incl ms` counts only the outermost call of that phase, while self time excludes every nested census span.
+These are instrumented timings, not benchmark results. See `notes/perf-structural-failure-census.md`.
+Hypothetical discriminant-index probes resolve additional members and can change counters. They now require
+`TSRS_WORK_CENSUS_INDEX_PROBES=1`; without it, late-success indexability is not collected.
+
 ## Compilation statistics
 
 Compilation timings are collected only when `--diagnostics` or `--extendedDiagnostics` is enabled. Config-read
