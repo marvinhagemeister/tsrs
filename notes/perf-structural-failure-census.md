@@ -232,3 +232,60 @@ A bounded read-only methodology audit timed out without findings or approval. Co
 compiler correctness suite was necessary or run for these external captures. Source lint and diff checks pass.
 Raw trace bundles, options JSON, exporter/parser/capture scripts, metric definitions, native/captured output,
 metadata and summary: `target/resolution-audit/cache-locality/`.
+
+### Physical layout and ARM64 feasibility audit (2026-11-27)
+
+The user requested concrete compaction evidence from an embedded/compiler/assembly perspective. Inspected the
+unchanged safe release executable above, its retained fat-LTO object DWARF, constructor/accessor assembly, source,
+and prior dense-link/layout experiments. This is an audit, not a compiler change or measured candidate.
+
+Native compressed-pointer layouts from DWARF:
+
+| Record | Bytes | Observation |
+| --- | ---: | --- |
+| Symbol header | 16 | Four 4-byte fields; ordinary symbols add inline data |
+| Ordinary SymbolWithData | 32 | Header plus 16-byte name/declaration data |
+| ValueSymbolLinks | 16 | Tagged second word at 0, resolved_type at 8, first at 12 |
+| MappedSymbolLinks | 8 | key_type at 0, synthetic_origin at 4 |
+| SymbolMap | 24 | Compact entry vector and tagged extra state |
+
+Mapped member construction uses an ordinary symbol, value links, then mapped links. Their record bodies total
+56 bytes, excluding index/control arrays, table entries, string/declaration backing, chunks and unused capacity.
+These are already compressed/tagged layouts; generic field reordering supplies no obvious padding win. The
+860 Partial table headers themselves total only 20,640 bytes. Census key totals are cumulative work, not a live
+heap saving, and do not by themselves identify redundant declarations or interchangeable captured contexts.
+
+Assembly confirms concrete representation bookkeeping:
+- Value-link get at 0x100279380 decodes the symbol handle, reads/assigns its observable ID, routes high/ordinary
+  IDs, and follows group/offset/chunk indexes. Compressed handles become addresses via base plus handle shifted
+  by three; they are not ordinary 64-bit pointers hidden behind a Rust abstraction.
+- new_mapped_type_member at 0x1002884c0 calls this accessor, then runs tagged-mode checks for containing_type and
+  name_type. A specialized fresh-record initializer might simplify those checks; the current compiler cannot
+  assume a general store accessor returns a freshly defaulted record.
+- At 0x100288868 onward it separately hashes the new symbol handle (multiply/rotate), compares eight control
+  bytes using NEON, probes keys and follows a chunk index to store the two mapped-link handles. This is actual
+  executed indexing work, not a claim that cache misses dominate. LTO folds identical generic helper bodies;
+  the disassembler's AssertionLinks create label is not the semantic type of this call.
+
+One physically plausible candidate already exists, unbuilt: E in notes/mem-dense-link-tables.md addresses
+mapped records through value-symbol ID groups instead of a separate pointer-key hash. Preserve stable record
+chunks and the existing ID-assignment event/order; reuse an index, not semantic results or symbol identities.
+An 8-byte mapped payload currently also needs an 8-byte hash slot before control bytes and spare capacity.
+Whether a grouped offset array is smaller depends on measured mapped-subset occupancy. Earlier modeled savings
+vary sharply by workload, and were not measured on MUI.
+
+The three creation sites (mapped factory and two spread-property paths in checker_07.rs) create value links before
+mapped links. Other has/read consumers, ordinary/high IDs, overflow, and frozen-parent copy-on-first-access still
+need preservation. MappedSymbolLinks also holds spread origins; it is not confined to CheckFlags::Mapped.
+The bounded reviewer found implementable bookkeeping requirements, not proof of correctness or benefit.
+
+The existing three full L1D traces contain 8,140 Time Profiler samples, 905 with mapped resolution and 121 with
+new_mapped_type_member beneath it: about 13.4% of mapped samples and 1.49% of all process samples. These are
+inclusive counts, include modifier lookup/descendants, overlap other scopes, and are not exact runtime fractions
+or a hard speedup bound. Nevertheless they caution against treating constructor/index tuning as an explanation
+for most mapped cost. No broad compaction, shared-metadata scheme, or CPU optimization is selected.
+
+Evidence: target/resolution-audit/compact-layout/ contains record DWARF, native assembly, symbol inventory and
+samples.mjs/samples.json; dwarf data comes from the retained object in the executable's debug map, not an empty
+standalone Mach-O DWARF query. Compiler and benchmark sources are unchanged; only source lint/diff checks are
+needed for this documentation-only follow-up.
