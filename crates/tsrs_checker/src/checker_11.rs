@@ -372,7 +372,7 @@ impl Checker {
         prop_types.extend_from_slice(&index_types);
         let result = self.new_symbol_ex(
             prop_flags | optional_flag,
-            alloc_str(name),
+            if single_prop.name() == name { single_prop.name() } else { alloc_str(name) },
             check_flags | synthetic_flag,
         );
         result.set_declarations(&declarations);

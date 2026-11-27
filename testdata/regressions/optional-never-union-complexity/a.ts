@@ -1,0 +1,11 @@
+type Digit = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9';
+type Keys = `${Digit}${Digit}${Digit}`;
+type Left = { [K in Keys]: { left: K } }[Keys];
+type Right = { [K in Keys]: { right: K } }[Keys];
+declare const left: { value?: Left };
+declare const right: { value?: Right };
+left.value;
+right.value;
+type Both = typeof left & typeof right;
+type Check = Both extends never ? true : false;
+const check: Check = false;
