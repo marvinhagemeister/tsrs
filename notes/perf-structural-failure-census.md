@@ -106,7 +106,71 @@ This identifies a concrete recursive signature shape to investigate, but the rep
 identify the exact generic instantiation or the parameter that ultimately fails. The mapped `Partial` work seen in
 the overall census is not yet attributed to one particular type instance inside this comparison.
 
-Next: isolate the slow `renderOption` signature pair and determine why the mapped table is materialized before
-rejection, whether that work is required for diagnostics/budgets, and whether a proposed change merely moves it to a
-later consumer. Do not infer from the large relation interval that resolution can be skipped, or from a property's
-name that all calls of that name share the same types. Raw artifacts: `target/resolution-audit/value-census/`.
+The follow-up below isolates this pair and tests moving its materialization. Do not infer from the large relation
+interval that resolution can be skipped, or from a property's name that all calls of that name share the same types.
+Raw artifacts: `target/resolution-audit/value-census/`.
+
+## renderOption isolation and demand experiment (2026-11-27)
+
+The slow failures are **internal variance probes**, not rejected application callback assignments. The active
+variance root is `AutocompleteProps<Value, Multiple, DisableClearable, FreeSolo, ChipComponent>`. The failing callback
+parameter is `ownerState`, index 3. Its `AutocompleteOwnerState` argument vector contains synthetic subtype/supertype
+markers in place of a formal generic parameter; the other arguments remain formal parameters, not a user's concrete
+instantiation. The captured slow pair varies `DisableClearable` in both directions. Failure logs also show `Multiple`,
+`FreeSolo` and `ChipComponent` probes at this parameter. A printed `?` is a marker, not an application type argument.
+Type-printing dumps are non-observational and were not used for timings. All temporary checker hooks were restored.
+
+A three-line entry point importing the unchanged pinned MUI sources preserves the hotspot:
+
+```ts
+import type { AutocompleteProps } from "@mui/material/Autocomplete";
+declare const source: AutocompleteProps<string, false, false, false>;
+const target: AutocompleteProps<string, false, true, false> = source;
+```
+
+Use a scratch tsconfig extending `bench/.work/solutions/mui-docs/tsconfig.json`, with `files: ["a.ts"]`, `include: []`,
+`skipLibCheck: true`, `incremental: false`, `types: ["node", "react"]`, and an absolute `typeRoots` pointing to that
+workload's `node_modules/@types`. Inherited workspace `paths` are essential: a standalone import without them gives
+missing-module errors and is not a valid reproduction. MUI remains pinned at `6780195595c12252a130aa5ae5c5bd461229c6b7`.
+This reduces the program from 16,766 files to 856, not to a dependency-free three-line program. Go and Rust agree on
+TS2322, its location, full message chain and exit 2. The application assignment fails on `value`; the internal slow
+variance probe fails on `ownerState`. These are different comparisons.
+
+The reproduction disproves the assumption of one huge mapped table behind this hotspot. Fast mode resolves **860
+`Partial` tables**, each in the 257..512-key bucket, with 291,581 keys total; eager resolves 922 tables / 321,262 keys.
+A temporary fast-mode metadata-only dump classifies 831 as
+`Partial<ComponentPropsWithRef<...>>` under the `AutocompleteProps` variance stack. There are 853 distinct outer
+argument type IDs across the 860 resolutions. The 831 component-prop arguments expose 475 distinct existing alias
+input-ID vectors. Repeated input vectors are a lead, not proof of redundant work: conditional context, alias wrappers
+and captured mappers still need inspection. Do not merge types based on alias/name labels or this histogram alone.
+
+To test whether warming removes work, compare two scratch programs using aliases `A`/`B` for the types above. The
+warm program adds `type Warm = A extends B ? true : false; const warm: Warm = false;` before the same assignment.
+Three census-enabled runs per mode/program show the hotspot moving into `Warm` (about 126 ms attributed to its alias
+in one fast run), with the same 10 failed value calls / seven outer calls. Cold/warm mapped totals also match within
+each mode: 860 tables / 291,581 keys fast and 922 / 321,262 eager.
+Global Types/Instantiations are exactly unchanged between cold and warm:
+
+| Mode | Cold and warm Types | Cold and warm Instantiations |
+| --- | ---: | ---: |
+| Fast | 100,624 | 572,039 |
+| Eager | 103,722 | 585,511 |
+
+Identifiers/symbols differ because the warm input declares additional names. Separately, enabled/disabled census
+runs match all five semantic counters, full diagnostics and exit status within each of the four programs/modes.
+These instrumented times are attribution, not a benchmark speedup; the timing batch is not a controlled AB/BA
+shipping comparison. The warm experiment demonstrates relocation, not that every conceivable lazy shortcut merely
+moves work or that all 860 tables are intrinsically necessary.
+
+`testdata/regressions/recursive-owner-state-variance` preserves a dependency-free related shape: a recursive callback
+owner state intersected with a mapped eight-member union over 32 keys. Its full TS2322 chain matches the clean Cargo
+reference `3e9236361fa97a9e6c685f4833ac457ae2d8c50a`. It does not reproduce MUI's exact materialization mix. A scratch
+32/128/512-key × 8/32-member matrix confirms scaling of this smaller shape; do not extrapolate its timings to MUI.
+
+Restored dev build, 21 checker tests, **87 census-active regressions**, formatting/source lint and `git diff --check`
+pass. Compiler sources are unchanged from e2040ce9, so its full conformance evidence remains applicable; no new full
+suite or shipping optimization is claimed. Safe/unsafe branches and benchmark/catalog/workload inputs are unchanged.
+Next inspect why component-prop alias inputs produce distinct mapped instances during variance, and whether a specific
+cache/materialization improvement preserves resolution order, diagnostics, caches and TS2589/TS2859 boundaries.
+Raw scripts, hashes, on/off counters, oracle output, timing reports and discarded dump patches:
+`target/resolution-audit/render-option/`.

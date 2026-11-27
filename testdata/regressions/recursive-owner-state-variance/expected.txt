@@ -1,0 +1,28 @@
+a.ts(7,7): error TS2322: Type 'Props<false>' is not assignable to type 'Props<true>'.
+  Types of property 'renderOption' are incompatible.
+    Type '((ownerState: OwnerState<false>) => void) | undefined' is not assignable to type '((ownerState: OwnerState<true>) => void) | undefined'.
+      Type '(ownerState: OwnerState<false>) => void' is not assignable to type '(ownerState: OwnerState<true>) => void'.
+        Types of parameters 'ownerState' and 'ownerState' are incompatible.
+          Type 'OwnerState<true>' is not assignable to type 'OwnerState<false>'.
+            Type 'Props<true> & Partial<Variant<0>>' is not assignable to type 'OwnerState<false>'.
+              Type 'Props<true> & Partial<Variant<0>>' is not assignable to type 'Props<false> & Partial<Variant<7>>'.
+                Type 'Props<true> & Partial<Variant<0>>' is not assignable to type 'Props<false>'.
+                  Types of property 'renderOption' are incompatible.
+                    Type '((ownerState: OwnerState<true>) => void) | undefined' is not assignable to type '((ownerState: OwnerState<false>) => void) | undefined'.
+                      Type '(ownerState: OwnerState<true>) => void' is not assignable to type '(ownerState: OwnerState<false>) => void'.
+                        Types of parameters 'ownerState' and 'ownerState' are incompatible.
+                          Type 'OwnerState<false>' is not assignable to type 'OwnerState<true>'.
+                            Type 'Props<false> & Partial<Variant<0>>' is not assignable to type 'OwnerState<true>'.
+                              Type 'Props<false> & Partial<Variant<0>>' is not assignable to type 'Props<true> & Partial<Variant<7>>'.
+                                Type 'Props<false> & Partial<Variant<0>>' is not assignable to type 'Props<true>'.
+                                  Types of property 'renderOption' are incompatible.
+                                    Type '((ownerState: OwnerState<false>) => void) | undefined' is not assignable to type '((ownerState: OwnerState<true>) => void) | undefined'.
+                                      Type '(ownerState: OwnerState<false>) => void' is not assignable to type '(ownerState: OwnerState<true>) => void'.
+                                        Types of parameters 'ownerState' and 'ownerState' are incompatible.
+                                          Type 'OwnerState<true>' is not assignable to type 'OwnerState<false>'.
+                                            Type 'Props<true> & Partial<Variant<0>>' is not assignable to type 'OwnerState<false>'.
+                                              Type 'Props<true> & Partial<Variant<0>>' is not assignable to type 'Props<false> & Partial<Variant<7>>'.
+                                                Type 'Props<true> & Partial<Variant<0>>' is not assignable to type 'Partial<Variant<7>>'.
+                                                  Types of property 'p0' are incompatible.
+                                                    Type '0 | undefined' is not assignable to type '7 | undefined'.
+                                                      Type '0' is not assignable to type '7'.
