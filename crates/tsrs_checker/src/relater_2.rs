@@ -3798,20 +3798,43 @@ impl Relater {
         report_errors: bool,
         intersection_state: IntersectionState,
     ) -> Ternary {
+        let value_span =
+            c.census_begin(crate::workcensus::Cat::PropertyValue, || crate::workcensus::CKey::None);
+        c.census_value_stage(0);
+        let target_start = c.census_value_snapshot();
         let target_is_optional =
             c.strict_null_checks && target_prop.check_flags().intersects(CheckFlags::Partial);
         let non_missing_target = c.get_non_missing_type_of_symbol(target_prop);
         let effective_target =
             c.add_optionality_ex(non_missing_target, false /*isProperty*/, target_is_optional);
+        let target_segment = c.census_value_segment(target_start);
         // source could resolve to `any` and that's not related to `unknown` target under strict subtype relation
         if effective_target.flags().intersects(if self.rel() == c.strict_subtype_relation {
             TypeFlags::Any
         } else {
             TypeFlags::AnyOrUnknown
         }) {
+            let timing = c.census_end(value_span);
+            c.census_value_record(
+                timing,
+                target_prop.name(),
+                None,
+                effective_target,
+                false,
+                [
+                    target_segment,
+                    crate::workcensus::ValueSegment::default(),
+                    crate::workcensus::ValueSegment::default(),
+                ],
+            );
             return Ternary::TRUE;
         }
+        c.census_value_stage(1);
+        let source_start = c.census_value_snapshot();
         let effective_source = get_type_of_source_property(c, source_prop);
+        let source_segment = c.census_value_segment(source_start);
+        c.census_value_stage(2);
+        let relation_start = c.census_value_snapshot();
         let related = self.is_related_to_ex(
             c,
             effective_source,
@@ -3820,6 +3843,16 @@ impl Relater {
             report_errors,
             None, /*headMessage*/
             intersection_state,
+        );
+        let relation_segment = c.census_value_segment(relation_start);
+        let timing = c.census_end(value_span);
+        c.census_value_record(
+            timing,
+            target_prop.name(),
+            Some(effective_source),
+            effective_target,
+            related == Ternary::FALSE,
+            [target_segment, source_segment, relation_segment],
         );
         if related == Ternary::FALSE && c.census_on() {
             let flags = effective_source.flags() | effective_target.flags();

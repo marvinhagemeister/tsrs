@@ -68,9 +68,10 @@ pub enum Cat {
     Properties,
     Signatures,
     IndexSignatures,
+    PropertyValue,
 }
 
-const CAT_COUNT: usize = 20;
+const CAT_COUNT: usize = 21;
 
 // Hypothetical index probes resolve members; opt in separately from observational counters.
 pub(crate) fn census_index_probes() -> bool {
@@ -101,6 +102,7 @@ impl Cat {
             Cat::Properties => "propertiesRelatedTo",
             Cat::Signatures => "signaturesRelatedTo",
             Cat::IndexSignatures => "indexSignaturesRelatedTo",
+            Cat::PropertyValue => "isPropertySymbolTypeRelated",
         }
     }
 }
@@ -175,6 +177,79 @@ struct FailureStat {
     types: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ValueSnapshot {
+    ns: u64,
+    instantiations: u32,
+    types: u32,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct ValueSegment {
+    ns: u64,
+    instantiations: u64,
+    types: u64,
+}
+
+struct ValueFrame {
+    stage: u8,
+    depth: [u32; CAT_COUNT],
+    relation_work: [u64; CAT_COUNT],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ValueKey {
+    name: &'static str,
+    source: Option<(Option<P<Symbol>>, u8)>,
+    target: (Option<P<Symbol>>, u8),
+    failed: bool,
+    union: bool,
+}
+
+impl ValueKey {
+    fn label(self) -> String {
+        let label = |(symbol, kind): (Option<P<Symbol>>, u8)| {
+            symbol.map_or_else(|| format!("<{}>", KIND_LABELS[kind as usize]), symbol_label)
+        };
+        format!(
+            "{} : {} -> {}",
+            self.name,
+            self.source.map_or_else(|| "<not resolved>".to_string(), label),
+            label(self.target)
+        )
+        .replace('|', "/")
+    }
+}
+
+#[derive(Default)]
+struct ValueStat {
+    count: u64,
+    outer: u64,
+    segments: [ValueSegment; 3],
+    outer_segments: [ValueSegment; 3],
+    work: [u64; CAT_COUNT],
+    outer_work: [u64; CAT_COUNT],
+}
+
+fn add_value_stat(e: &mut ValueStat, s: &ValueStat) {
+    e.count += s.count;
+    e.outer += s.outer;
+    for i in 0..3 {
+        add_value_segment(&mut e.segments[i], s.segments[i]);
+        add_value_segment(&mut e.outer_segments[i], s.outer_segments[i]);
+    }
+    for i in 0..CAT_COUNT {
+        e.work[i] += s.work[i];
+        e.outer_work[i] += s.outer_work[i];
+    }
+}
+
+fn add_value_segment(e: &mut ValueSegment, s: ValueSegment) {
+    e.ns += s.ns;
+    e.instantiations += s.instantiations;
+    e.types += s.types;
+}
+
 pub struct Census {
     epoch: Instant,
     pair_ns: f64,
@@ -211,6 +286,8 @@ pub struct Census {
     pub(crate) call_stack: Vec<Option<P<Node>>>,
     pub(crate) file_wall_ns: u64,
     pub(crate) failure_stack: Vec<FailureFrame>,
+    value_stack: Vec<ValueFrame>,
+    values: FxHashMap<ValueKey, ValueStat>,
     failures: FxHashMap<FailureKey, FailureStat>,
 }
 
@@ -250,6 +327,8 @@ impl Census {
             rel_union_late: FxHashMap::default(),
             file_wall_ns: 0,
             failure_stack: Vec::new(),
+            value_stack: Vec::new(),
+            values: FxHashMap::default(),
             failures: FxHashMap::default(),
         });
         // Calibrate what a nested span costs its parent beyond the measured bookkeeping (the clock reads at its
@@ -304,6 +383,15 @@ impl Census {
         let key_outer = *a == 0;
         if key_outer {
             self.active.remove(&(span.cat, span.key));
+        }
+        // Attribute category-outer spans relative to each active value scope, not to the whole program.
+        for value in &mut self.value_stack {
+            if value.stage == 2
+                && span.cat != Cat::PropertyValue
+                && self.depth[span.cat as usize] == value.depth[span.cat as usize]
+            {
+                value.relation_work[span.cat as usize] += incl;
+            }
         }
         Timing { incl_ns: incl, self_ns, outer, key_outer }
     }
@@ -515,6 +603,7 @@ impl CKey {
 #[derive(Default)]
 struct Global {
     total_wall_ns: u64,
+    values: FxHashMap<(String, bool, bool), ValueStat>,
     failures: FxHashMap<FailureKey, FailureStat>,
     frames: u64,
     pair_ns: f64,
@@ -604,6 +693,87 @@ impl Checker {
         {
             f.comparisons += 1;
         }
+    }
+
+    #[inline]
+    pub(crate) fn census_value_snapshot(&self) -> Option<ValueSnapshot> {
+        if !self.census_on() {
+            return None;
+        }
+        Some(ValueSnapshot {
+            ns: self.census.as_ref().unwrap().now_ns(),
+            instantiations: self.total_instantiation_count,
+            types: self.type_count,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn census_value_segment(&self, start: Option<ValueSnapshot>) -> ValueSegment {
+        let Some(start) = start else {
+            return ValueSegment::default();
+        };
+        ValueSegment {
+            ns: self.census.as_ref().unwrap().now_ns().saturating_sub(start.ns),
+            instantiations: self.total_instantiation_count.wrapping_sub(start.instantiations)
+                as u64,
+            types: self.type_count.wrapping_sub(start.types) as u64,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn census_value_stage(&mut self, stage: u8) {
+        if let Some(c) = self.census_mut() {
+            if stage == 0 {
+                c.value_stack.push(ValueFrame {
+                    stage,
+                    depth: c.depth,
+                    relation_work: [0; CAT_COUNT],
+                });
+            } else {
+                c.value_stack.last_mut().unwrap().stage = stage;
+            }
+        }
+    }
+
+    pub(crate) fn census_value_record(
+        &mut self,
+        timing: Option<Timing>,
+        name: &'static str,
+        source: Option<P<Type>>,
+        target: P<Type>,
+        failed: bool,
+        segments: [ValueSegment; 3],
+    ) {
+        let Some(timing) = timing else {
+            return;
+        };
+        let union = target.flags().intersects(crate::types::TypeFlags::Union)
+            || source.is_some_and(|s| s.flags().intersects(crate::types::TypeFlags::Union));
+        let key = ValueKey {
+            name,
+            source: source.map(type_identity),
+            target: type_identity(target),
+            failed,
+            union,
+        };
+        let c = self.census_mut().unwrap();
+        let frame = c.value_stack.pop().unwrap();
+        let e = c.values.entry(key).or_default();
+        e.count += 1;
+        e.outer += u64::from(timing.outer);
+        for (i, segment) in segments.into_iter().enumerate() {
+            add_value_segment(&mut e.segments[i], segment);
+            if timing.outer {
+                add_value_segment(&mut e.outer_segments[i], segment);
+            }
+        }
+        for i in 0..CAT_COUNT {
+            e.work[i] += frame.relation_work[i];
+            if timing.outer {
+                e.outer_work[i] += frame.relation_work[i];
+            }
+        }
+        c.record(Cat::PropertyValue, CKey::None, timing, u64::from(failed), 0, 0);
     }
 
     pub(crate) fn census_failure_end(
@@ -707,6 +877,15 @@ impl Checker {
         let ru: Vec<((u8, u8, u8), Stat)> = c.rel_union.iter().map(|(k, v)| (*k, *v)).collect();
         for (k, s) in ru {
             add_stat(g.rel_union.entry(k).or_default(), &s);
+        }
+        let mut values: Vec<_> = c
+            .values
+            .into_iter()
+            .map(|(key, stat)| ((key.label(), key.failed, key.union), stat))
+            .collect();
+        values.sort_by(|a, b| a.0.cmp(&b.0));
+        for (key, stat) in values {
+            add_value_stat(g.values.entry(key).or_default(), &stat);
         }
         let mut failures: Vec<_> = c.failures.into_iter().collect();
         failures.sort_by_key(|(key, _)| *key);
@@ -1063,6 +1242,77 @@ fn census_report() {
             s.time.outer,
             ms(s.time.key_incl_ns)
         );
+    }
+    let _ = writeln!(
+        out,
+        "\n## Property value stages\nStage clocks are raw instrumented wall time; target/source intervals cover direct property-type retrieval only. Relation can itself resolve and instantiate types. All-depth times overlap nested value calls; outer columns partition outermost value calls, not outermost propertiesRelatedTo. Relation category columns are calibrated inclusive spans relative to each value scope and overlap other categories.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| key | failed | union | calls | outer calls | target ms | source ms | relation ms | outer target ms | outer source ms | outer relation ms | target inst | source inst | relation inst | target types | source types | relation types |\n| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    );
+    let mut values: Vec<_> = g.values.iter().collect();
+    values.sort_by(|a, b| b.1.segments[2].ns.cmp(&a.1.segments[2].ns).then_with(|| a.0.cmp(b.0)));
+    for ((key, failed, union), s) in &values {
+        let _ = writeln!(
+            out,
+            "| {key} | {failed} | {union} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {} | {} | {} | {} | {} | {} |",
+            s.count,
+            s.outer,
+            ms(s.segments[0].ns),
+            ms(s.segments[1].ns),
+            ms(s.segments[2].ns),
+            ms(s.outer_segments[0].ns),
+            ms(s.outer_segments[1].ns),
+            ms(s.outer_segments[2].ns),
+            s.segments[0].instantiations,
+            s.segments[1].instantiations,
+            s.segments[2].instantiations,
+            s.segments[0].types,
+            s.segments[1].types,
+            s.segments[2].types
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n## Property value relation work\n| key | failed | union | category | all-depth ms | outer-value ms |\n| --- | --- | --- | --- | ---: | ---: |"
+    );
+    for ((key, failed, union), s) in values {
+        for (i, &ns) in s.work.iter().enumerate() {
+            if ns == 0 {
+                continue;
+            }
+            let cat = [
+                Cat::File,
+                Cat::CondInst,
+                Cat::Cond,
+                Cat::MappedResolve,
+                Cat::MappedProp,
+                Cat::Call,
+                Cat::Infer,
+                Cat::CtxCheck,
+                Cat::Rel,
+                Cat::Flow,
+                Cat::Union,
+                Cat::RemoveSubtypes,
+                Cat::IndexedAccess,
+                Cat::KeyOf,
+                Cat::ExportAssign,
+                Cat::VarInit,
+                Cat::RelUnion,
+                Cat::Properties,
+                Cat::Signatures,
+                Cat::IndexSignatures,
+                Cat::PropertyValue,
+            ][i];
+            let _ = writeln!(
+                out,
+                "| {key} | {failed} | {union} | {} | {:.3} | {:.3} |",
+                cat.name(),
+                ms(ns),
+                ms(s.outer_work[i])
+            );
+        }
     }
     std::fs::write(path, out).expect("TSRS_WORK_CENSUS");
 }

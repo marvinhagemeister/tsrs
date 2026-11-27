@@ -308,6 +308,12 @@ These are instrumented timings, not benchmark results. See `notes/perf-structura
 Hypothetical discriminant-index probes resolve additional members and can change counters. They now require
 `TSRS_WORK_CENSUS_INDEX_PROBES=1`; without it, late-success indexability is not collected.
 
+Property-value tables split direct target/source type retrieval from the relation interval, keyed by property name
+and the already-resolved value types' aliases/symbols (type arguments are not printed). Raw stage clocks include
+instrumentation overhead. Outer columns exclude nested value-check calls; this scope differs from outer property
+checks. Relation-work rows show category-outer spans relative to each active value scope. These categories overlap:
+resolution and instantiation can occur inside a relation, so a large relation interval is not pure constituent matching.
+
 ## Compilation statistics
 
 Compilation timings are collected only when `--diagnostics` or `--extendedDiagnostics` is enabled. Config-read
