@@ -1,0 +1,1 @@
+a.ts(2,31): error TS2615: Type of property 'value' circularly references itself in mapped type 'A'.

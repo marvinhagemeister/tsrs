@@ -428,10 +428,18 @@ impl Checker {
 #[derive(Default)]
 pub struct NameCounts {
     pub lists: Vec<&'static [P<Symbol>]>,
-    /// (name, name hash, count), in first-occurrence order.
-    pub entries: Vec<(&'static str, u32, i32)>,
+    /// (name, name hash, count, may reduce), in first-occurrence order.
+    pub entries: Vec<(&'static str, u32, i32, bool)>,
     /// Open addressing over `entries`: 0 is empty, otherwise an entry index plus one.
     pub table: Vec<u32>,
+}
+
+// All-optional, non-private contributors cannot reduce an intersection to never.
+#[inline]
+pub(crate) fn may_reduce_to_never(prop: P<Symbol>) -> bool {
+    let flags = prop.flags();
+    flags.intersects(SymbolFlags::ClassMember) && !flags.intersects(SymbolFlags::Optional)
+        || get_declaration_non_public_flags_from_symbol(prop).intersects(ModifierFlags::Private)
 }
 
 impl NameCounts {
@@ -445,17 +453,19 @@ impl NameCounts {
             for prop in list {
                 let name = prop.name();
                 let hash = HashedName::new(name).hash();
+                let may_reduce = may_reduce_to_never(*prop);
                 let mut i = hash as usize & mask;
                 loop {
                     let slot = self.table[i];
                     if slot == 0 {
-                        self.entries.push((name, hash, 1));
+                        self.entries.push((name, hash, 1, may_reduce));
                         self.table[i] = self.entries.len() as u32;
                         break;
                     }
                     let entry = &mut self.entries[slot as usize - 1];
                     if entry.1 == hash && (std::ptr::eq(entry.0, name) || entry.0 == name) {
                         entry.2 += 1;
+                        entry.3 |= may_reduce;
                         break;
                     }
                     i = (i + 1) & mask;
@@ -800,24 +810,23 @@ impl Checker {
             self.lazy_member_stats.some_property_skipped_constituents += 1;
             for i in 0..counts.entries.len() {
                 let prop_name = counts.entries[i].0;
-                if self
-                    .get_property_of_type_ex(
-                        types[skipped],
-                        prop_name,
-                        true,  /*skipObjectFunctionPropertyAugment*/
-                        false, /*includeTypeOnlyMembers*/
-                    )
-                    .is_some()
-                {
+                if let Some(prop) = self.get_property_of_type_ex(
+                    types[skipped],
+                    prop_name,
+                    true,  /*skipObjectFunctionPropertyAugment*/
+                    false, /*includeTypeOnlyMembers*/
+                ) {
                     counts.entries[i].2 += 1;
+                    counts.entries[i].3 |= may_reduce_to_never(prop);
                 }
             }
         }
         // Check if any property appears in more than one constituent type and reduces to 'never'.
         // Go in the order the properties were found so the combined properties are created in the same order every time.
         let mut result = false;
-        for &(prop_name, _, count) in &counts.entries {
+        for &(prop_name, _, count, may_reduce) in &counts.entries {
             if count > 1
+                && may_reduce
                 && let Some(prop) = self.get_property_of_union_or_intersection_type(
                     t, prop_name, true, /*skipObjectFunctionPropertyAugment*/
                 )
